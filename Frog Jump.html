@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>🐸 Frog Jump!</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #111;
+            touch-action: none; /* Prevents scrolling/zooming on mobile */
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+        }
+        canvas {
+            display: block;
+            background: #222;
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+        }
+        #ui {
+            position: absolute;
+            top: 15px;
+            left: 15px;
+            color: #fff;
+            font-size: 24px;
+            font-weight: bold;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+            pointer-events: none;
+            z-index: 10;
+        }
+        /* On-screen D-Pad for mobile accessibility */
+        #controls {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: grid;
+            grid-template-columns: repeat(3, 60px);
+            grid-template-rows: repeat(3, 60px);
+            gap: 8px;
+            z-index: 10;
+            opacity: 0.6;
+        }
+        .btn {
+            background: rgba(255, 255, 255, 0.15);
+            border: 2px solid rgba(255, 255, 255, 0.4);
+            color: white;
+            font-size: 28px;
+            border-radius: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            user-select: none;
+            backdrop-filter: blur(4px);
+        }
+        .btn:active { background: rgba(255, 255, 255, 0.4); transform: scale(0.95); }
+        .empty { visibility: hidden; }
+    </style>
+</head>
+<body>
+
+<div id="ui">Score: <span id="score">0</span></div>
+<canvas id="game"></canvas>
+
+<div id="controls">
+    <div class="btn empty"></div>
+    <div class="btn" id="up">▲</div>
+    <div class="btn empty"></div>
+    <div class="btn" id="left">◀</div>
+    <div class="btn empty"></div>
+    <div class="btn" id="right">▶</div>
+    <div class="btn empty"></div>
+    <div class="btn" id="down">▼</div>
+    <div class="btn empty"></div>
+</div>
+
+<script>
+    // --- Canvas Setup ---
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    let W, H, cellW, cellH;
+    const COLS = 9;
+    const ROWS = 9;
+
+    function resize() {
+        // Maintain aspect ratio but fill screen
+        W = canvas.width = window.innerWidth;
+        H = canvas.height = window.innerHeight;
+        cellW = W / COLS;
+        cellH = H / ROWS;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // --- Audio Setup (Retro Synth Sounds) ---
+    let audioCtx;
+    function initAudio() {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+    }
+    function playSound(freq, type, duration) {
+        if (!audioCtx) return;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+    }
+
+    // --- Game State ---
+    let score = 0;
+    let gameState = 'start'; // 'start', 'playing', 'gameover'
+    let speedMultiplier = 1;
+
+    let frog = {
+        gx: 4, gy: 8,       // Grid coordinates (for logic/collision)
+        vx: 4, vy: 8,       // Visual coordinates (for smooth animation)
+    };
+
+    // --- Lane Configuration ---
+    let lanes = [];
+    function initLanes() {
+        lanes = [
+            // River (Rows 1-3) - Logs
+            { row: 1, type: 'river', dir: 1, speed: 0.015, objects: [{x: 0, w: 2.5}, {x: 5, w: 2}] },
+            { row: 2, type: 'river', dir: -1, speed: 0.022, objects: [{x: 1, w: 3}, {x: 6.5, w: 1.5}] },
+            { row: 3, type: 'river', dir: 1, speed: 0.012, objects: [{x: 2, w: 2}, {x: 7, w: 2}] },
+            // Road (Rows 5-7) - Cars
+            { row: 5, type: 'road', dir: -1, speed: 0.025, objects: [{x: 0, w: 1.2}, {x: 5.5, w: 1.2}] },
+            { row: 6, type: 'road', dir: 1, speed: 0.018, objects: [{x: 2, w: 1.2}, {x: 7, w: 1.2}] },
+            { row: 7, type: 'road', dir: -1, speed: 0.030, objects: [{x: 1, w: 1.2}, {x: 4.5, w: 1.2}, {x: 8, w: 1.2}] }
+        ];
+    }
+    initLanes();
+
+    // --- Game Logic ---
+    function startGame() {
+        initAudio();
+        score = 0;
+        speedMultiplier = 1;
+        document.getElementById('score').innerText = score;
+        resetFrog();
+        initLanes();
+        gameState = 'playing';
+    }
+
+    function resetFrog() {
+        frog.gx = 4;
+        frog.gy = 8;
+        frog.vx = 4;
+        frog.vy = 8;
+    }
+
+    function gameOver() {
+        gameState = 'gameover';
+        playSound(150, 'sawtooth', 0.4);
+    }
+
+    function moveFrog(dx, dy) {
+        if (gameState !== 'playing') return;
+        let nx = frog.gx + dx;
+        let ny = frog.gy + dy;
+        
+        // Boundaries
+        if (nx >= -0.2 && nx < COLS + 0.2 && ny >= 0 && ny < ROWS) {
+            frog.gx = nx;
+            frog.gy = ny;
+            playSound(400 + Math.random() * 100, 'square', 0.08);
+        }
+    }
+
+    function checkCollisions() {
+        // Use visual coordinates for smoother, fairer collision detection
+        let fLeft = frog.vx - 0.35;
+        let fRight = frog.vx + 0.35;
+        let fTop = frog.vy - 0.35;
+        let fBottom = frog.vy + 0.35;
+
+        // 1. Check Goal (Row 0)
+        if (frog.gy <= 0.2) {
+            score++;
+            document.getElementById('score').innerText = score;
+            playSound(800, 'sine', 0.2);
+            // Increase difficulty every 3 points
+            if (score % 3 === 0) speedMultiplier += 0.15; 
+            resetFrog();
+            return;
+        }
+
+        // 2. Check Road (Rows 5, 6, 7)
+        if (frog.gy >= 4.5 && frog.gy <= 7.5) {
+            let lane = lanes.find(l => l.row === Math.round(frog.gy));
+            if (lane) {
+                for (let obj of lane.objects) {
+                    if (fRight > obj.x && fLeft < obj.x + obj.w) {
+                        gameOver();
+                        return;
+                    }
+                }
+            }
+        }
+
+        // 3. Check River (Rows 1, 2, 3)
+        if (frog.gy >= 0.5 && frog.gy <= 3.5) {
+            let lane = lanes.find(l => l.row === Math.round(frog.gy));
+            if (lane) {
+                let onLog = false;
+                for (let obj of lane.objects) {
+                    if (fRight > obj.x && fLeft < obj.x + obj.w) {
+                        onLog = true;
+                        // Drift with the log
+                        frog.gx += lane.dir * lane.speed * speedMultiplier;
+                        frog.vx = frog.gx; // Snap visual to prevent lag
+                        break;
+                    }
+                }
+                if (!onLog) {
+                    gameOver(); // Drowned!
+                    return;
+                }
+                // Drifted off screen
+                if (frog.gx < -0.5 || frog.gx > COLS + 0.5) {
+                    gameOver();
+                    return;
+                }
+            }
+        }
+    }
+
+    // --- Rendering ---
+    function draw() {
+        ctx.clearRect(0, 0, W, H);
+
+        // Draw Background Rows
+        for (let r = 0; r < ROWS; r++) {
+            let y = r * cellH;
+            if (r === 0) ctx.fillStyle = '#14532d';      // Goal (Dark Grass)
+            else if (r >= 1 && r <= 3) ctx.fillStyle = '#1e3a8a'; // River (Deep Blue)
+            else if (r === 4) ctx.fillStyle = '#3f6212';  // Median (Grass)
+            else if (r >= 5 && r <= 7) ctx.fillStyle = '#1f2937'; // Road (Dark Gray)
+            else if (r === 8) ctx.fillStyle = '#3f6212';  // Start (Grass)
+            
+            ctx.fillRect(0, y, W, cellH);
+            
+            // Add subtle grid lines
+            ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+            ctx.strokeRect(0, y, W, cellH);
+        }
+
+        // Draw Lane Objects
+        lanes.forEach(lane => {
+            let y = lane.row * cellH;
+            lane.objects.forEach(obj => {
+                let x = obj.x * cellW;
+                let w = obj.w * cellW;
+                
+                if (lane.type === 'river') {
+                    // Draw Log
+                    ctx.fillStyle = '#78350f';
+                    ctx.fillRect(x, y + cellH * 0.2, w, cellH * 0.6);
+                    ctx.fillStyle = '#92400e';
+                    ctx.fillRect(x + 5, y + cellH * 0.3, w - 10, cellH * 0.4);
+                    // Wood grain
+                    ctx.strokeStyle = '#451a03';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.moveTo(x + 10, y + cellH * 0.5);
+                    ctx.lineTo(x + w - 10, y + cellH * 0.5);
+                    ctx.stroke();
+                } else {
+                    // Draw Car
+                    ctx.fillStyle = '#dc2626'; // Car body
+                    ctx.fillRect(x, y + cellH * 0.25, w, cellH * 0.5);
+                    ctx.fillStyle = '#fca5a5'; // Car roof/windows
+                    ctx.fillRect(x + w * 0.2, y + cellH * 0.35, w * 0.6, cellH * 0.3);
+                    // Wheels
+                    ctx.fillStyle = '#111';
+                    ctx.beginPath();
+                    ctx.arc(x + w * 0.2, y + cellH * 0.75, cellH * 0.1, 0, Math.PI * 2);
+                    ctx.arc(x + w * 0.8, y + cellH * 0.75, cellH * 0.1, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            });
+        });
+
+        // Draw Frog
+        let fx = frog.vx * cellW;
+        let fy = frog.vy * cellH;
+        let frogSize = Math.min(cellW, cellH) * 0.4;
+        
+        // Shadow
+        ctx.fillStyle = 'rgba(0,0,0,0.3)';
+        ctx.beginPath();
+        ctx.ellipse(fx + cellW/2, fy + cellH/2 + frogSize * 0.8, frogSize * 0.8, frogSize * 0.4, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Body
+        ctx.fillStyle = '#22c55e';
+        ctx.beginPath();
+        ctx.arc(fx + cellW/2, fy + cellH/2, frogSize, 0, Math.PI * 2);
+        ctx.fill();
+        
+        // Eyes
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(fx + cellW/2 - frogSize * 0.4, fy + cellH/2 - frogSize * 0.4, frogSize * 0.35, 0, Math.PI * 2);
+        ctx.arc(fx + cellW/2 + frogSize * 0.4, fy + cellH/2 - frogSize * 0.4, frogSize * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+        
+        // Pupils
+        ctx.fillStyle = '#000';
+        ctx.beginPath();
+        ctx.arc(fx + cellW/2 - frogSize * 0.4, fy + cellH/2 - frogSize * 0.4, frogSize * 0.15, 0, Math.PI * 2);
+        ctx.arc(fx + cellW/2 + frogSize * 0.4, fy + cellH/2 - frogSize * 0.4, frogSize * 0.15, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Draw Overlays
+        if (gameState === 'start') {
+            drawOverlay('🐸 FROG JUMP 🐸', 'Swipe or Use D-Pad\nTap to Start');
+        } else if (gameState === 'gameover') {
+            drawOverlay('SPLAT!', 'Score: ' + score + '\nTap to Retry');
+        }
+    }
+
+    function drawOverlay(title, subtitle) {
+        ctx.fillStyle = 'rgba(0,0,0,0.75)';
+        ctx.fillRect(0, 0, W, H);
+        
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 48px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(title, W/2, H/2 - 30);
+        
+        ctx.font = '24px sans-serif';
+        ctx.fillStyle = '#a7f3d0';
+        let lines = subtitle.split('\n');
+        lines.forEach((line, i) => {
+            ctx.fillText(line, W/2, H/2 + 20 + (i * 30));
+        });
+    }
+
+    // --- Main Loop ---
+    function update() {
+        if (gameState === 'playing') {
+            // Update Lanes
+            lanes.forEach(lane => {
+                lane.objects.forEach(obj => {
+                    obj.x += lane.dir * lane.speed * speedMultiplier;
+                    // Wrap around screen
+                    if (lane.dir > 0 && obj.x > COLS) obj.x = -obj.w;
+                    if (lane.dir < 0 && obj.x + obj.w < 0) obj.x = COLS;
+                });
+            });
+
+            // Smooth Frog Animation (Lerp)
+            frog.vx += (frog.gx - frog.vx) * 0.25;
+            frog.vy += (frog.gy - frog.vy) * 0.25;
+
+            checkCollisions();
+        }
+        
+        draw();
+        requestAnimationFrame(update);
+    }
+
+    // --- Input Handling ---
+    // 1. Touch / Swipe
+    let touchStartX = 0, touchStartY = 0;
+    canvas.addEventListener('touchstart', e => {
+        initAudio();
+        if (gameState !== 'playing') { startGame(); return; }
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+    }, { passive: true });
+
+    canvas.addEventListener('touchend', e => {
+        if (gameState !== 'playing') return;
+        let dx = e.changedTouches[0].clientX - touchStartX;
+        let dy = e.changedTouches[0].clientY - touchStartY;
+        
+        // Minimum swipe distance
+        if (Math.abs(dx) < 20 && Math.abs(dy) < 20) return; 
+
+        if (Math.abs(dx) > Math.abs(dy)) {
+            if (dx > 0) moveFrog(1, 0);
+            else moveFrog(-1, 0);
+        } else {
+            if (dy > 0) moveFrog(0, 1);
+            else moveFrog(0, -1);
+        }
+    }, { passive: true });
+
+    // 2. Mouse Click (for desktop testing)
+    canvas.addEventListener('click', () => {
+        initAudio();
+        if (gameState !== 'playing') startGame();
+    });
+
+    // 3. Keyboard
+    window.addEventListener('keydown', e => {
+        initAudio();
+        if (gameState !== 'playing') {
+            if (e.code === 'Space') startGame();
+            return;
+        }
+        if (e.code === 'ArrowUp' || e.code === 'KeyW') moveFrog(0, -1);
+        if (e.code === 'ArrowDown' || e.code === 'KeyS') moveFrog(0, 1);
+        if (e.code === 'ArrowLeft' || e.code === 'KeyA') moveFrog(-1, 0);
+        if (e.code === 'ArrowRight' || e.code === 'KeyD') moveFrog(1, 0);
+    });
+
+    // 4. On-screen D-Pad
+    document.getElementById('up').addEventListener('click', () => { initAudio(); moveFrog(0, -1); });
+    document.getElementById('down').addEventListener('click', () => { initAudio(); moveFrog(0, 1); });
+    document.getElementById('left').addEventListener('click', () => { initAudio(); moveFrog(-1, 0); });
+    document.getElementById('right').addEventListener('click', () => { initAudio(); moveFrog(1, 0); });
+
+    // Start the engine!
+    update();
+</script>
+</body>
+</html>
